@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Viva Coach</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:system-ui,sans-serif;color:#e8eaff;min-height:100vh;padding:32px 16px;
+ background:radial-gradient(circle at 10% 0%,#3b2a8c 0,transparent 45%),radial-gradient(circle at 90% 100%,#0e6b7a 0,transparent 45%),#0b0d1c}
+main{max-width:720px;margin:auto}
+h1{font-size:clamp(2.4rem,8vw,4rem);letter-spacing:-2px;background:linear-gradient(90deg,#a5b4fc,#22d3ee,#f0abfc);-webkit-background-clip:text;color:transparent}
+.sub{opacity:.7;margin-bottom:24px}
+.card{background:#ffffff0d;border:1px solid #ffffff1f;border-radius:20px;padding:22px;margin-bottom:16px;backdrop-filter:blur(14px)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.stats .card{text-align:center}
+.stats b{display:block;font-size:2rem;color:#22d3ee}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
+select,textarea,input{width:100%;background:#0b0d1c99;color:inherit;border:1px solid #ffffff2e;border-radius:12px;padding:12px;font:inherit}
+.row select{flex:1;min-width:140px}
+textarea{min-height:110px;margin:14px 0}
+button{background:linear-gradient(90deg,#6366f1,#06b6d4);color:#fff;border:0;border-radius:999px;padding:13px 26px;font:600 1rem system-ui;cursor:pointer;transition:.2s}
+button:hover{transform:translateY(-2px);box-shadow:0 8px 24px #6366f166}
+button:disabled{opacity:.4;cursor:wait;transform:none}
+#question{font-size:1.3rem;line-height:1.5}
+.hide{display:none}
+#msg{margin-top:12px;color:#f0abfc}
+</style>
+</head>
+<body>
+<main>
+ <h1>Viva Coach</h1>
+ <p class="sub">Practise the viva before the real one.</p>
+ <div class="stats">
+  <div class="card"><b id="count">0</b>Answered</div>
+  <div class="card"><b id="avg">–</b>Average</div>
+  <div class="card"><b id="streak">0</b>Streak</div>
+ </div>
+ <section class="card">
+  <input type="file" id="file" accept=".txt,.pdf">
+  <div class="row">
+   <select id="mode"><option value="a supportive mentor">Mentor</option><option value="a strict university examiner">Examiner</option><option value="a job interviewer">Interviewer</option></select>
+   <select id="level"><option>Easy</option><option>Medium</option><option>Hard</option></select>
+  </div>
+  <button id="ask">Next question</button>
+  <p id="msg"></p>
+ </section>
+ <section class="card hide" id="qa">
+  <p id="question"></p>
+  <textarea id="answer" placeholder="Type your answer"></textarea>
+  <button id="submit">Submit answer</button>
+  <p id="result" style="margin-top:14px"></p>
+ </section>
+ <section class="card hide" id="revise"></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let notes = "", question = "";
+let data = {history: [], streak: 0};
+try { data = JSON.parse(localStorage.getItem("viva")) || data; } catch (e) {}
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+function stats() {
+  const h = data.history;
+  $("count").textContent = h.length;
+  $("avg").textContent = h.length ? (h.reduce((a, x) => a + x[0], 0) / h.length).toFixed(1) : "–";
+  $("streak").textContent = data.streak;
+  const weak = [...new Set(h.filter(x => x[0] < 7).map(x => x[1]))];
+  $("revise").classList.toggle("hide", !weak.length);
+  $("revise").textContent = "Revise: " + weak.join(", ");
+}
+
+$("file").onchange = async e => {
+  const f = e.target.files[0];
+  notes = "";
+  if (!f) return;
+  $("msg").textContent = "Reading notes...";
+  try {
+    if (f.name.toLowerCase().endsWith(".pdf")) {
+      const pdf = await pdfjsLib.getDocument({data: await f.arrayBuffer()}).promise;
+      for (let i = 1; i <= pdf.numPages && notes.length < 3000; i++) {
+        const text = await (await pdf.getPage(i)).getTextContent();
+        notes += text.items.map(t => t.str).join(" ") + " ";
+      }
+    } else notes = await f.text();
+    notes = notes.slice(0, 3000);
+    $("msg").textContent = notes.trim() ? "Notes ready." : "No text found in this file.";
+  } catch (err) { $("msg").textContent = "Couldn't read that file."; }
+};
+
+async function ai(prompt, format) {
+  const res = await fetch("http://localhost:11434/api/generate", {
+    method: "POST",
+    body: JSON.stringify({model: "llama3.2:3b", prompt, format, stream: false, keep_alive: "30m"})
+  });
+  if (!res.ok) throw new Error();
+  return (await res.json()).response;
+}
+
+async function run(button, work) {
+  $("ask").disabled = $("submit").disabled = true;
+  $("msg").textContent = "Thinking... this can take a while.";
+  try { await work(); $("msg").textContent = ""; }
+  catch (e) { $("msg").textContent = "The AI didn't respond properly. Check Ollama and try again."; }
+  $("ask").disabled = $("submit").disabled = false;
+}
+
+$("ask").onclick = () => {
+  if (!notes.trim()) return $("msg").textContent = "Upload your notes first.";
+  run($("ask"), async () => {
+    question = await ai(`You are ${$("mode").value}. Ask one ${$("level").value} viva question from these notes. Give only the question.\n\n${notes}`);
+    $("question").textContent = question;
+    $("answer").value = $("result").textContent = "";
+    $("qa").classList.remove("hide");
+  });
+};
+
+$("submit").onclick = () => {
+  const answer = $("answer").value.trim();
+  if (!answer || $("result").textContent) return;
+  run($("submit"), async () => {
+    const r = JSON.parse(await ai(`You are ${$("mode").value}. Notes:\n${notes}\nQuestion: ${question}\nAnswer: ${answer}\nReply in JSON with keys score (0 to 10), feedback (one line), topic (2 words).`, "json"));
+    const score = parseInt(r.score, 10);
+    if (Number.isNaN(score)) throw new Error();
+    data.history.push([score, String(r.topic)]);
+    data.streak = score >= 7 ? data.streak + 1 : 0;
+    try { localStorage.setItem("viva", JSON.stringify(data)); } catch (e) {}
+    $("result").textContent = `${score}/10. ${r.feedback}`;
+    stats();
+  });
+};
+
+stats();
+</script>
+</body>
+</html>
